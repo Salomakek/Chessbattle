@@ -3152,5 +3152,69 @@ RX.unshift(
  [/^(\d+) yurish$/,'$1 moves','Ходов: $1','$&']
 );
 </script>
+<script>
+window.addEventListener('load',()=>{
+  const L={uz:{win:'Yutdingiz!',loss:'Yutqazdingiz!',draw:'Durang!',w:'Oq yutdi!',b:'Qora yutdi!',p:'⏸ Pauza'},
+           en:{win:'You won!',loss:'You lost!',draw:'Draw!',w:'White won!',b:'Black won!',p:'⏸ Paused'},
+           ru:{win:'Вы выиграли!',loss:'Вы проиграли!',draw:'Ничья!',w:'Белые выиграли!',b:'Чёрные выиграли!',p:'⏸ Пауза'}};
+  const tx=k=>(L[typeof lang!=='undefined'?lang:'uz']||L.uz)[k];
+  const color={win:'#4c9a2a',w:'#4c9a2a',b:'#4c9a2a',loss:'#c0392b',draw:'#6b6b6b'};
+  let box=null,key='',run=0;
+  const clear=()=>{run++;if(box){box.remove();box=null;}};
+  function show(k){
+    clear();key=k;const id=run;
+    box=document.createElement('div');box.textContent=tx(k);
+    box.style.cssText=`position:fixed;left:50%;top:45%;transform:translate(-50%,-50%);z-index:200;width:85%;max-width:360px;padding:28px 12px;border-radius:16px;text-align:center;font-size:30px;font-weight:900;color:#fff;background:${color[k]};pointer-events:none`;
+    document.body.appendChild(box);
+    setTimeout(()=>{
+      if(id!==run||!gameOver)return;
+      closeModal();
+      box.style.cssText=`margin:8px 0;padding:12px;border-radius:10px;text-align:center;font-size:20px;font-weight:900;color:#fff;background:${color[k]}`;
+      document.getElementById('status-line').parentElement.before(box);
+    },2500);
+  }
+  const end0=endGame;
+  endGame=function(r){
+    if(gameOver)return;r=r||'';
+    const mate=game.in_checkmate();let k='draw';
+    if(S.mode==='local'){
+      const loser=r==='resign'?game.turn():r.startsWith('timeout_')?r.slice(-1):mate?game.turn():null;
+      if(loser)k=loser==='w'?'b':'w';
+    }else if(r==='resign'||r==='timeout_'+me)k='loss';
+    else if(r.startsWith('timeout_'))k='win';
+    else if(mate)k=game.turn()!==me?'win':'loss';
+    try{end0(r);}catch(e){console.error(e);}
+    gameOver=true;clearInterval(S.timer);show(k);
+  };
+  // Menyu ochiq bo'lsa pauza (bot va bitta telefonda o'yin)
+  let paused=false,pending=null;
+  const offline=()=>S.mode==='local'||(S.mode==='bot'&&!(typeof ghost!=='undefined'&&ghost));
+  const charge0=chargeClock;
+  chargeClock=function(){if(paused){tickAt=Date.now();return;}charge0();};
+  const move0=makeMove;
+  makeMove=function(f,t,p){
+    if(paused){if(S.mode==='bot'&&game.turn()!==me)pending={f,t,p,fen:game.fen()};return;}
+    return move0(f,t,p);
+  };
+  const bot0=botMove;
+  botMove=function(){if(!paused)return bot0.apply(this,arguments);};
+  const menu0=openMenu;
+  openMenu=function(){
+    const live=offline()&&!gameOver&&!game.game_over();
+    if(live&&!paused){chargeClock();paused=true;}
+    menu0();
+    if(paused)document.getElementById('modal-in').insertAdjacentHTML('afterbegin',`<div class="text-center font-black text-lg">${tx('p')}</div>`);
+  };
+  setInterval(()=>{
+    if(box){if(!gameOver)clear();else box.textContent=tx(key);}
+    if(paused&&document.getElementById('modal-bg').classList.contains('hidden')){
+      tickAt=Date.now();paused=false;
+      const q=pending;pending=null;
+      if(q&&q.fen===game.fen())move0(q.f,q.t,q.p);
+      else if(!gameOver&&S.mode==='bot'&&game.turn()!==me&&game.history().length)botMove();
+    }
+  },150);
+});
+</script>
 </body>
 </html>
