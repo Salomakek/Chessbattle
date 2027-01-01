@@ -1,0 +1,181 @@
+// ==================== HAQIQIY ONLAYN O'YIN ====================
+(() => {
+  const URL_ = 'https://htdhnorvvzlzghwcyasg.supabase.co/rest/v1/rpc/';
+  const KEY = 'sb_publishable_e6CYIoP76ZYXkPialw5XKg_q61kKbwu';
+  let live = null, remote = false;
+  const GRACE = 60, SAVE = 'live_game', GSAVE = 'live_ghost';
+  const opp = () => me === 'w' ? 'b' : 'w';
+  const read = k => { try{ return JSON.parse(localStorage.getItem(k)); }catch(e){ return null; } };
+  const write = (k, v) => { try{ v ? localStorage.setItem(k, JSON.stringify(v)) : localStorage.removeItem(k); }catch(e){} };
+  const sig = (g, action) => api('cb_live_sync', { p_game: String(g.id), p_color: g.color, p_token: g.token, p_action: action || null });
+  // Muhim xabar (taslim, natija): internet uzilsa, qayta yuboriladi
+  const must = (g, action, n = 10) => sig(g, action).catch(() => { if(n) setTimeout(() => must(g, action, n - 1), 2000); });
+  const ghostLive = () => ghost && S.mode === 'bot' && !gameOver && !game.game_over();
+  const busyGame = () => !!live || ghostLive();
+
+  async function api(fn, body){
+    const r = await fetch(URL_ + fn, { method: 'POST', headers: { apikey: KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }
+  const send = (g, move, ply, resign) => api('cb_sync', { p_id: g.id, p_token: g.token, p_move: move, p_ply: ply, p_resign: resign });
+  // Yuborilmay qolsa, keyingi sinxronda qayta yuboriladi
+  function stop(){ if(live) clearInterval(live.timer); live = null; }
+
+  window.cbDraw = yes => { closeModal(); if(live) must(live, yes ? 'accept' : 'decline'); };
+
+  async function signals(g){
+    const r = await sig(g);
+    if(live !== g || gameOver || !r) return;
+    if(r.result === 'draw'){ closeModal(); endGame('draw'); return toast('Durang kelishildi'); }
+    if(r.result === me){ closeModal(); endGame('resign'); return; }
+    if(r.result === opp()){ closeModal(); endGame('timeout_' + opp()); return toast('Siz yutdingiz! Raqib taslim bo‘ldi yoki chiqib ketdi'); }
+    if(r.draw_by === opp() && !g.asked){
+      g.asked = true;
+      modal('<h3 class="font-black text-center">Raqib durang taklif qildi 🤝</h3><div class="grid grid-cols-2 gap-2 mt-4"><button onclick="cbDraw(false)" class="btn-dark py-3 rounded text-xs font-bold">Rad etish</button><button onclick="cbDraw(true)" class="btn-green py-3 rounded text-xs font-bold">Qabul qilish</button></div>');
+    }
+    if(!r.draw_by){
+      if(g.offered){ g.offered = false; toast('Raqib durangni rad etdi'); }
+      g.asked = false;
+    }
+    if(r.away >= 5) toast('Raqib chiqib ketdi. Kutilmoqda: ' + Math.max(0, GRACE - r.away) + ' s');
+  }
+
+  function persist(g){
+    if(live === g && !g.restore) write(SAVE, { id: g.id, token: g.token, color: g.color, name: g.name, rating: g.rating, time: S.time, clk: S.clk, at: Date.now() });
+  }
+
+  async function poll(){
+    const g = live;
+    if(!g || g.busy) return;
+    g.busy = true;
+    try{
+      persist(g);
+      await signals(g);
+      if(live !== g) return;
+      const mine = game.history({ verbose: true });
+      let d = await send(g, null, 0, false);
+      if(live !== g || !d) return;
+      // Serverga yetmagan yurishimni qayta yuborish
+      if(mine.length === d.moves.length + 1){
+        const m = mine[mine.length - 1];
+        d = await send(g, m.from + m.to + (m.promotion || ''), d.moves.length, false);
+      }
+      while(live === g && !gameOver && game.history().length < d.moves.length){
+        const s = d.moves[game.history().length];
+        remote = true;
+        try{ makeMove(s.slice(0,2), s.slice(2,4), s[4] || 'q'); } finally { remote = false; }
+      }
+      // Qayta kirganda soatni tiklash
+      if(live === g && g.restore && game.history().length >= d.moves.length){
+        const o = g.restore; g.restore = null;
+        S.clk = { w: o.clk.w, b: o.clk.b };
+        if(game.history().length) S.clk[game.turn()] = Math.max(0, S.clk[game.turn()] - (Date.now() - o.at) / 1000);
+        startClock(); updateClocks();
+      }
+      if(live === g && !gameOver && d.loser && d.loser !== me){
+        endGame('timeout_' + opp());
+        toast('Siz yutdingiz! Raqib taslim bo‘ldi');
+      }
+    }catch(e){} finally { g.busy = false; }
+  }
+
+  function start(m, token){
+    cancelSearch();
+    setMode('online');
+    me = m.color; S.flipped = me === 'b';
+    document.getElementById('opp-name').textContent = m.name || 'O‘yinchi';
+    document.getElementById('opp-rating').textContent = '(' + (m.rating || 0) + ')';
+    setRightTab('play'); renderBoard();
+    live = { id: m.id, token, color: m.color, name: m.name, rating: m.rating, timer: setInterval(poll, 1000) };
+    must(live, null);
+    toast('Raqib topildi: ' + (m.name || 'O‘yinchi'));
+  }
+
+  simulateMatchmaking = function(){
+    cancelSearch(); stop();
+    const token = crypto.randomUUID(), tc = S.time.b + '+' + S.time.inc;
+    const p = store.get('cb_prof', {});
+    let left = 15, busy = false;
+    modal('<div class="text-center space-y-3"><div class="animate-pulse" style="font-size:64px">♟️</div><h3 class="font-black py-4" style="font-size:28px">Raqib qidirilmoqda</h3><div id="x-left">15</div><button onclick="cancelSearch()" class="btn-dark w-full py-2 rounded text-xs font-bold">Bekor qilish</button></div>');
+    const mine = searchT = setInterval(async () => {
+      const e = document.getElementById('x-left');
+      if(e) e.textContent = Math.max(0, --left); else left--;
+      if(busy) return;
+      busy = true;
+      const last = left <= 0;
+      let m = null;
+      try{ m = await api('cb_find', { p_token: token, p_name: p.user || 'O‘yinchi', p_rating: Math.round(rating), p_tc: tc, p_close: last }); }catch(err){}
+      busy = false;
+      if(searchT !== mine) return; // bekor qilingan
+      if(m) start(m, token);
+      else if(last){ cancelSearch(); startGhost(); }
+    }, 1000);
+  };
+
+  const mv = makeMove;
+  makeMove = function(f, t, p){
+    const g = live;
+    if(g && !remote && game.turn() !== me) return;
+    const n = game.history().length;
+    mv(f, t, p);
+    if(g && !remote && game.history().length > n){
+      const m = game.history({ verbose: true })[n];
+      send(g, m.from + m.to + (m.promotion || ''), n, false).catch(() => {});
+    }
+  };
+
+  const eg = endGame;
+  endGame = function(reason){
+    if(gameOver) return;
+    if(live){
+      const lost = reason === 'resign' || reason === 'timeout_' + me;
+      if(lost) send(live, null, 0, true).catch(() => {});
+      must(live, lost ? 'resign' : reason === 'timeout_' + opp() ? 'flag' : 'end');
+      write(SAVE, null);
+    }
+    write(GSAVE, null);
+    stop();
+    eg(reason);
+  };
+
+  const un = undoMove;
+  undoMove = function(){ if(live) return toast('Onlayn o‘yinda qaytarib bo‘lmaydi'); un(); };
+
+  // index.html dagi barcha funksiyalar yuklangandan keyin ulanadi
+  window.addEventListener('load', () => setTimeout(() => {
+    // Tugamagan o'yin bor: yangi o'yin boshlab bo'lmaydi
+    ['simulateMatchmaking','startGhost','setMode','resetGame','changeTC','selectBot','playAs','playEnd','endgames','arenaPlay','startLesson','openAnalysis','showOpening','watchGame','openNew','applyFen','applyPgn'].forEach(n => {
+      const f = window[n];
+      if(typeof f !== 'function') return;
+      window[n] = function(...a){
+        if(!busyGame()) return f.apply(this, a);
+        closeModal(); go('play'); setRightTab('play');
+        toast('Avval joriy o‘yinni tugating');
+      };
+    });
+
+    const draw = offerDraw;
+    offerDraw = function(){
+      if(!live) return draw();
+      if(gameOver) return;
+      const g = live;
+      sig(g, 'offer').then(() => { g.offered = true; toast('Durang taklifi raqibga yuborildi'); })
+        .catch(() => toast('Taklif yuborilmadi, qayta urinib ko‘ring'));
+    };
+
+    // Kompyuter raqib bilan onlayn o'yin: 1 daqiqadan ko'p chiqib ketsa, mag'lubiyat
+    const g0 = read(GSAVE);
+    if(g0 && ghostLive() && Date.now() - g0.at > GRACE * 1000){ endGame('resign'); toast('1 daqiqa o‘tdi: mag‘lubiyat'); }
+    else if(ghostLive()){ go('play'); setRightTab('play'); }
+    setInterval(() => { if(ghostLive()) write(GSAVE, { at: Date.now() }); }, 1000);
+
+    // Haqiqiy o'yinga qaytish (1 daqiqa o'tgan bo'lsa, server mag'lubiyat deb javob beradi)
+    const o = read(SAVE);
+    if(o && !live){
+      S.time = o.time;
+      start({ id: o.id, color: o.color, name: o.name, rating: o.rating }, o.token);
+      live.restore = o; go('play');
+    }
+  }, 300));
+})();
